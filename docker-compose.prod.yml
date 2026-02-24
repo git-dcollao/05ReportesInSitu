@@ -1,0 +1,155 @@
+version: '3.8'
+
+# Configuración optimizada para producción
+# Usar con: docker-compose -f docker-compose.prod.yml up -d
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: reportes-insitu-db-prod
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      # Configuraciones de seguridad
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=es_ES.UTF-8 --lc-ctype=es_ES.UTF-8"
+    volumes:
+      - postgres_data_prod:/var/lib/postgresql/data
+      # Backup automático
+      - ./backups:/backups
+    networks:
+      - reportes-network-prod
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Limitar recursos
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    # No exponer puerto públicamente en producción
+    # ports:
+    #   - "5432:5432"
+
+  backend:
+    build:
+      context: ./backend-api
+      dockerfile: Dockerfile
+    container_name: reportes-insitu-backend-prod
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SECRET_KEY: ${SECRET_KEY}
+      ALGORITHM: ${ALGORITHM:-HS256}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+      UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-10485760}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
+      # Modo producción
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - uploads_data_prod:/app/uploads
+    networks:
+      - reportes-network-prod
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    # Exponer puerto para acceso directo durante pruebas
+    ports:
+      - "8888:8000"
+
+  frontend:
+    build:
+      context: ./web-angular
+      dockerfile: Dockerfile
+      args:
+        - NODE_ENV=production
+    container_name: reportes-insitu-frontend-prod
+    ports:
+      - "88:80"
+      - "443:443"  # Para SSL
+    volumes:
+      # Para certificados SSL (si se usan)
+      - ./ssl:/etc/nginx/ssl:ro
+    networks:
+      - reportes-network-prod
+    depends_on:
+      - backend
+    restart: always
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+
+  # Servicio opcional de backup automático
+  backup:
+    image: postgres:15-alpine
+    container_name: reportes-insitu-backup
+    volumes:
+      - postgres_data_prod:/var/lib/postgresql/data:ro
+      - ./backups:/backups
+    networks:
+      - reportes-network-prod
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    entrypoint: |
+      sh -c '
+      while true; do
+        BACKUP_FILE="/backups/backup_$$(date +%Y%m%d_%H%M%S).sql"
+        pg_dump -h postgres -U ${POSTGRES_USER} ${POSTGRES_DB} > $$BACKUP_FILE
+        echo "Backup created: $$BACKUP_FILE"
+        # Eliminar backups antiguos (más de 7 días)
+        find /backups -name "*.sql" -mtime +7 -delete
+        # Esperar 24 horas
+        sleep 86400
+      done
+      '
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data_prod:
+    driver: local
+  uploads_data_prod:
+    driver: local
+
+networks:
+  reportes-network-prod:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16

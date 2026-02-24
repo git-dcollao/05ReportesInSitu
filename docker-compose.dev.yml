@@ -1,0 +1,51 @@
+version: '3.8'
+
+services:
+  # Solo Backend API y PostgreSQL para desarrollo
+  postgres:
+    image: postgres:15-alpine
+    container_name: reportes-insitu-db-dev
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-reportes_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-reportes_password}
+      POSTGRES_DB: ${POSTGRES_DB:-reportes_insitu}
+    volumes:
+      - postgres_data_dev:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - reportes-network-dev
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend-api
+      dockerfile: Dockerfile
+    container_name: reportes-insitu-backend-dev
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-reportes_user}:${POSTGRES_PASSWORD:-reportes_password}@postgres:5432/${POSTGRES_DB:-reportes_insitu}
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-key}
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+      UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_SIZE: 10485760
+      ALLOWED_ORIGINS: http://localhost:4200,http://localhost:8080
+    volumes:
+      - ./backend-api:/app
+      - uploads_data_dev:/app/uploads
+    ports:
+      - "8888:8000"
+    networks:
+      - reportes-network-dev
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+volumes:
+  postgres_data_dev:
+  uploads_data_dev:
+
+networks:
+  reportes-network-dev:
+    driver: bridge
